@@ -1,16 +1,17 @@
-# React + Vite
+# 🃏 Fixture Truco 🇦🇷
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Sistema web para gestionar llaves y cruces de torneos de Truco. Desarrollado para organizar la competencia y llevar el control de las rondas eliminatorias
+## 🚀 Características
 
-Currently, two official plugins are available:
+* **Gestión de Llaves:** Visualización clara de los cruces de cada ronda.
+* **Actualización en Tiempo Real:** Interfaz dinámica para avanzar a los ganadores a la siguiente fase.
+* **Diseño Responsivo:** Pensado para que los jugadores puedan ver cómo viene el torneo directamente desde el celular en el medio de la partida.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
 
-## React Compiler
+## 📦 Instalación y uso local
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Si querés clonar este proyecto y correrlo en tu máquina:
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+1. Cloná el repositorio:
+   ```bash
+   git clone [https://github.com/Lucio-Lorenzetti/Fixture-Truco.git](https://github.com/Lucio-Lorenzetti/Fixture-Truco.git)
