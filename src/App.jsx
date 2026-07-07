@@ -31,6 +31,8 @@ function nombreRonda(ronda) {
   return `Ronda ${ronda.numero}`;
 }
 
+const normalizar = (s) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+
 const ESTADO_INICIAL = {
   fase: 'inscripcion', // 'inscripcion' | 'torneo'
   parejas: [], // [{id, nombre, reengancheCount}] durante inscripción
@@ -61,10 +63,19 @@ export default function App() {
   // ---------- Inscripción ----------
 
   const [nombre, setNombre] = useState('');
+  const [errorNombre, setErrorNombre] = useState('');
 
   const agregarPareja = () => {
     const limpio = nombre.trim();
     if (!limpio) return;
+
+    const yaExiste = parejas.some((p) => normalizar(p.nombre) === normalizar(limpio));
+    if (yaExiste) {
+      setErrorNombre(`Ya hay una pareja anotada como "${limpio}". Usá otro nombre.`);
+      return;
+    }
+
+    setErrorNombre('');
     set((p) => ({ parejas: [...p.parejas, { id: uid(), nombre: limpio, reengancheCount: 0 }] }));
     setNombre('');
   };
@@ -181,23 +192,31 @@ export default function App() {
           <h1 className="text-4xl font-black mb-8 tracking-tight">Inscripción de Parejas</h1>
 
           <form
-            className="flex gap-2 mb-6"
+            className="mb-1"
             onSubmit={(e) => {
               e.preventDefault();
               agregarPareja();
             }}
           >
-            <input
-              className="flex-1 bg-slate-900 border border-slate-700 focus:border-amber-400 outline-none rounded-md p-3 text-white placeholder:text-slate-500"
-              value={nombre}
-              onChange={(e) => setNombre(e.target.value)}
-              placeholder="Nombre de la pareja (ej: Juan y Pedro)"
-              autoFocus
-            />
-            <button className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-5 rounded-md transition">
-              Agregar
-            </button>
+            <div className="flex gap-2">
+              <input
+                className={`flex-1 bg-slate-900 border outline-none rounded-md p-3 text-white placeholder:text-slate-500
+                  ${errorNombre ? 'border-red-500' : 'border-slate-700 focus:border-amber-400'}`}
+                value={nombre}
+                onChange={(e) => {
+                  setNombre(e.target.value);
+                  if (errorNombre) setErrorNombre('');
+                }}
+                placeholder="Nombre de la pareja (ej: Juan y Pedro)"
+                autoFocus
+              />
+              <button className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold px-5 rounded-md transition">
+                Agregar
+              </button>
+            </div>
           </form>
+          {errorNombre && <p className="text-red-400 text-xs mb-4">{errorNombre}</p>}
+          {!errorNombre && <div className="mb-4" />}
 
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-slate-400 text-sm font-bold uppercase tracking-wider">
@@ -239,7 +258,16 @@ export default function App() {
     );
   }
 
-  // ---------- Render: Torneo ----------
+  // ---------- Render: Torneo (bracket a dos lados, estilo Mundial) ----------
+
+  const finalRound = rondas.find((r) => r.llaves.length === 1) || null;
+  const rondasSinFinal = finalRound ? rondas.filter((r) => r.id !== finalRound.id) : rondas;
+  const rondasSplit = rondasSinFinal.map((r) => {
+    const mid = Math.ceil(r.llaves.length / 2);
+    return { ronda: r, izquierda: r.llaves.slice(0, mid), derecha: r.llaves.slice(mid) };
+  });
+
+  const esJugable = (ronda) => !!rondaActual && ronda.id === rondaActual.id && !campeon;
 
   return (
     <div className="min-h-screen bg-slate-950 text-white">
@@ -264,34 +292,63 @@ export default function App() {
           </div>
         )}
 
-        {/* Columnas de rondas */}
-        <div className="flex gap-6 overflow-x-auto pb-6">
-          {rondas.map((ronda, idx) => {
-            const esUltima = idx === rondas.length - 1;
-            return (
-              <div key={ronda.id} className="min-w-[260px] flex flex-col gap-4">
-                <h2 className="text-sm font-bold uppercase tracking-wider border-b border-amber-400/30 text-amber-400 pb-2">
-                  {nombreRonda(ronda)}
-                </h2>
-                {ronda.llaves.map((llave) => (
+        {/* Bracket a dos lados, converge en el centro */}
+        <div className="flex justify-center items-stretch gap-6 md:gap-10 overflow-x-auto pb-6">
+          {/* Lado izquierdo: ronda 1 más afuera, rondas siguientes hacia el centro */}
+          <div className="flex items-stretch gap-6 md:gap-10">
+            {rondasSplit.map(({ ronda, izquierda }) => (
+              <RoundColumn
+                key={ronda.id + '-izq'}
+                nombre={nombreRonda(ronda)}
+                llaves={izquierda}
+                jugable={esJugable(ronda)}
+                onElegir={(llaveId, ganadorId) => marcarGanador(llaveId, ganadorId)}
+              />
+            ))}
+          </div>
+
+          {/* Centro: final + campeón */}
+          <div className="flex flex-col items-center justify-center px-4 md:px-10 min-w-[240px]">
+            <div className="text-5xl mb-3">🏆</div>
+            <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase mb-4">
+              {campeon ? 'Campeón' : 'Gran Final'}
+            </p>
+            {finalRound ? (
+              <div className="w-full max-w-[240px] flex flex-col gap-4">
+                {finalRound.llaves.map((llave) => (
                   <LlaveCard
                     key={llave.id}
                     llave={llave}
-                    jugable={esUltima && !campeon}
+                    jugable={esJugable(finalRound)}
                     onElegir={(ganadorId) => marcarGanador(llave.id, ganadorId)}
                   />
                 ))}
               </div>
-            );
-          })}
+            ) : (
+              <p className="text-slate-600 text-xs text-center max-w-[200px]">
+                Cuando lleguen los dos finalistas, la llave se arma acá.
+              </p>
+            )}
+          </div>
+
+          {/* Lado derecho: ronda 1 más afuera (extremo derecho), rondas siguientes hacia el centro */}
+          <div className="flex items-stretch gap-6 md:gap-10 flex-row-reverse">
+            {rondasSplit.map(({ ronda, derecha }) => (
+              <RoundColumn
+                key={ronda.id + '-der'}
+                nombre={nombreRonda(ronda)}
+                llaves={derecha}
+                jugable={esJugable(ronda)}
+                onElegir={(llaveId, ganadorId) => marcarGanador(llaveId, ganadorId)}
+              />
+            ))}
+          </div>
         </div>
 
         {/* Panel de re-enganche + generar próxima ronda */}
         {!campeon && rondaCompleta && (
           <div className="mt-10 bg-slate-900 border border-amber-400/30 rounded-lg p-6">
-            <h3 className="font-bold text-amber-400 uppercase text-sm tracking-wider mb-3">
-              Ronda completa
-            </h3>
+            <h3 className="font-bold text-amber-400 uppercase text-sm tracking-wider mb-3">Ronda completa</h3>
             {pendientesReenganche.length > 0 && (
               <div className="mb-4">
                 <p className="text-slate-400 text-xs uppercase font-bold mb-2">
@@ -370,7 +427,30 @@ export default function App() {
   );
 }
 
-// ---------- Componente de tarjeta de llave ----------
+// ---------- Columna de una ronda (mitad del bracket) ----------
+
+function RoundColumn({ nombre, llaves, jugable, onElegir }) {
+  if (llaves.length === 0) return null;
+  return (
+    <div className="min-w-[220px] flex flex-col">
+      <h2 className="text-amber-400 text-sm font-bold uppercase tracking-wider text-center border-b border-amber-400/30 pb-2 mb-4">
+        {nombre}
+      </h2>
+      <div className="flex-1 flex flex-col justify-around gap-4">
+        {llaves.map((llave) => (
+          <LlaveCard
+            key={llave.id}
+            llave={llave}
+            jugable={jugable}
+            onElegir={(ganadorId) => onElegir(llave.id, ganadorId)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------- Tarjeta de una llave ----------
 
 function LlaveCard({ llave, jugable, onElegir }) {
   const { parejaA, parejaB, ganadorId, bye } = llave;
