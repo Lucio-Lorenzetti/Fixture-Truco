@@ -88,7 +88,14 @@ export default function App() {
     if (parejas.length < 2) return;
     // Respeta el orden de carga: pareja 1 vs pareja 2, pareja 3 vs pareja 4, etc.
     const primeraRonda = armarLlaves(parejas, 1);
-    set({ rondas: [primeraRonda], fase: 'torneo' });
+    set({
+      rondas: [primeraRonda],
+      fase: 'torneo',
+      parejas: [], // ya se usaron para armar las llaves, se vacía la lista de inscripción
+      eliminados: [],
+      pendientesReenganche: [],
+      campeon: null,
+    });
   };
 
   // ---------- Torneo ----------
@@ -163,7 +170,7 @@ export default function App() {
     const total = ganadores.length + pendientesReenganche.length;
 
     if (total <= 1) {
-      set({ campeon: poolNormal[0] ?? ganadores[0] ?? null, pendientesReenganche: [] });
+      set({ campeon: poolNormal[0] ?? ganadores[0] ?? null, pendientesReenganche: [], eliminados: [] });
       return;
     }
 
@@ -174,7 +181,7 @@ export default function App() {
       llaves: [...llavesReenganche, ...rondaNormal.llaves],
     };
 
-    set((p) => ({ rondas: [...p.rondas, nueva], pendientesReenganche: [] }));
+    set((p) => ({ rondas: [...p.rondas, nueva], pendientesReenganche: [], eliminados: [] }));
   };
 
   const reiniciarTorneo = () => {
