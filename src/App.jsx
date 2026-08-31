@@ -93,8 +93,49 @@ function armarLlaves(pool, numeroGlobal) {
 }
 
 function nombreRonda(ronda) {
+  if (ronda.numeroGlobal === 1) return 'Ronda 1 (Mesas)';
   if (ronda.llaves.length === 1) return 'Semifinal';
   return `Ronda ${ronda.numeroGlobal}`;
+}
+
+// Calcula a qué mesa pasa el ganador de una llave, según su posición dentro
+// de la ronda actual (el cruce siguiente siempre junta la posición 2i con la
+// 2i+1). En Versión 1, Invictos usa mesas IMPARES y Reenganchados mesas
+// PARES, para que el organizador distinga los dos lados a simple vista. En
+// Versión 2 (bracket único) se usa numeración simple.
+function proximaMesa(posicion, totalEnRonda, paridad) {
+  if (totalEnRonda <= 1) return null;
+  const slot = Math.floor(posicion / 2) + 1;
+  if (paridad === 'impar') return slot * 2 - 1;
+  if (paridad === 'par') return slot * 2;
+  return slot;
+}
+
+// Precalcula la próxima mesa de cada llave según su posición REAL dentro de
+// la ronda (antes de repartir esas llaves en columnas separadas para el
+// dibujo), para que el cálculo no dependa de en qué columna termine
+// mostrándose cada una.
+function conProximaMesa(llaves, paridad) {
+  const total = llaves.length;
+  return llaves.map((l, idx) => ({ ...l, _proximaMesa: total > 1 ? proximaMesa(idx, total, paridad) : null }));
+}
+
+// Versión 2: al arrancar la Ronda 1 (mesas), cada pareja queda "adscripta" a
+// un lado del cuadro (mitad izquierda / mitad derecha) para el resto del
+// torneo, incluso si se reenganchan más adelante — así el póster de
+// torneo se mantiene estable en vez de reacomodarse ronda a ronda.
+function asignarLadoRondaUno(ronda) {
+  const mitad = Math.ceil(ronda.llaves.length / 2);
+  const llaves = ronda.llaves.map((llave, idx) => {
+    const lado = idx < mitad ? 'izquierda' : 'derecha';
+    return {
+      ...llave,
+      lado,
+      parejaA: { ...llave.parejaA, lado },
+      parejaB: llave.parejaB ? { ...llave.parejaB, lado } : null,
+    };
+  });
+  return { ...ronda, llaves };
 }
 
 function iniciarLado(pool, numeroGlobal) {
@@ -105,8 +146,9 @@ function iniciarLado(pool, numeroGlobal) {
   return { rondas: [ronda1], pendientesReenganche: [], finalista: null };
 }
 
-// Genera la siguiente ronda de Invictos (izquierda). Este lado nunca recibe
-// reenganches nuevos, así que solo hace falta seguir con sus ganadores.
+// Genera la siguiente ronda de Invictos (izquierda), Versión 1. Este lado
+// nunca recibe reenganches nuevos, así que solo hace falta seguir con sus
+// ganadores.
 function generarRondaLado(ladoState, numeroGlobal) {
   const rondaActual = ladoState.rondas[ladoState.rondas.length - 1];
   const ganadores = rondaActual.llaves.map((l) =>
@@ -121,47 +163,116 @@ function generarRondaLado(ladoState, numeroGlobal) {
   return { ...ladoState, rondas: [...ladoState.rondas, ronda] };
 }
 
-// Avanza el lado de Reenganchados (derecha), que sí recibe entradas nuevas en
-// cada ronda mientras la ventana de reenganche esté abierta. Si en algún
-// momento queda una sola pareja y TODAVÍA pueden llegar más reenganchados,
-// esa pareja se deja "esperando rival" en vez de declararla finalista de
-// una: recién se declara finalista cuando ya no puede sumarse nadie más.
+// Avanza el lado de Reenganchados (derecha), Versión 1: recibe entradas
+// nuevas en cada ronda mientras la ventana de reenganche esté abierta. Si en
+// algún momento queda una sola pareja y TODAVÍA pueden llegar más
+// reenganchados, esa pareja se deja "esperando rival" en vez de declararla
+// finalista de una: recién se declara finalista cuando ya no puede sumarse
+// nadie más.
 function avanzarDerecha(derecha, numeroGlobal, reengancheAbierto) {
   if (derecha.finalista) return derecha;
 
+  // Si ya quedamos "esperando rival" en un llamado anterior, el ganador que
+  // está esperando ya fue volcado a pendientesReenganche: no hay que
+  // volver a leerlo de la última ronda o terminaría duplicado (jugando
+  // contra una copia de sí mismo).
   const rondaActual = derecha.rondas[derecha.rondas.length - 1];
-  const ganadores = rondaActual
-    ? rondaActual.llaves.map((l) => (l.bye ? l.parejaA : l.ganadorId === l.parejaA.id ? l.parejaA : l.parejaB))
-    : [];
+  const ganadores = derecha.esperando
+    ? []
+    : rondaActual
+      ? rondaActual.llaves.map((l) => (l.bye ? l.parejaA : l.ganadorId === l.parejaA.id ? l.parejaA : l.parejaB))
+      : [];
   const pool = [...ganadores, ...derecha.pendientesReenganche];
 
   if (pool.length === 0) {
-    return { ...derecha, pendientesReenganche: [] };
+    return { ...derecha, pendientesReenganche: [], esperando: false };
   }
 
   if (pool.length === 1) {
     if (reengancheAbierto) {
-      return { ...derecha, pendientesReenganche: pool };
+      return { ...derecha, pendientesReenganche: pool, esperando: true };
     }
-    return { ...derecha, finalista: pool[0], pendientesReenganche: [] };
+    return { ...derecha, finalista: pool[0], pendientesReenganche: [], esperando: false };
   }
 
   const ronda = armarLlaves(pool, numeroGlobal);
-  return { ...derecha, rondas: [...derecha.rondas, ronda], pendientesReenganche: [] };
+  return { ...derecha, rondas: [...derecha.rondas, ronda], pendientesReenganche: [], esperando: false };
 }
 
-const LADO_INICIAL_VACIO = { rondas: [], pendientesReenganche: [], finalista: null };
+// Avanza el bracket ÚNICO de Versión 2. Las parejas reenganchadas tienen
+// prioridad: se cruzan primero entre sí (llavesReenganche); si sobra una
+// (número impar de reenganchados), esa se mezcla con los ganadores del
+// bracket, permitiendo el cruce reenganchado-vs-no-reenganchado en
+// instancias avanzadas. Igual que en Reenganchados de V1, si queda una sola
+// pareja y todavía hay eliminados con el reenganche sin usar, se espera en
+// vez de coronar campeón antes de tiempo.
+function avanzarBracketUnico(bracket, numeroGlobal, reengancheAbierto) {
+  if (bracket.finalista) return bracket;
+
+  // Igual que en avanzarDerecha: si ya estábamos "esperando rival", ese
+  // ganador ya está en pendientesReenganche y no hay que recontarlo desde
+  // la última ronda.
+  const rondaActual = bracket.rondas[bracket.rondas.length - 1];
+  const ganadores = bracket.esperando
+    ? []
+    : rondaActual
+      ? rondaActual.llaves.map((l) => (l.bye ? l.parejaA : l.ganadorId === l.parejaA.id ? l.parejaA : l.parejaB))
+      : [];
+
+  const pendientes = bracket.pendientesReenganche;
+  const llavesReenganche = [];
+  let sobrante = null;
+  for (let i = 0; i < pendientes.length; i += 2) {
+    const a = pendientes[i];
+    const b = pendientes[i + 1];
+    if (b) {
+      llavesReenganche.push({ id: uid(), parejaA: a, parejaB: b, ganadorId: null, bye: false });
+    } else {
+      sobrante = a;
+    }
+  }
+
+  const poolNormal = sobrante ? [...ganadores, sobrante] : ganadores;
+  const total = ganadores.length + pendientes.length;
+
+  if (total === 0) {
+    return { ...bracket, pendientesReenganche: [], esperando: false };
+  }
+
+  if (total === 1) {
+    const unico = poolNormal[0] ?? ganadores[0];
+    if (reengancheAbierto) {
+      return { ...bracket, pendientesReenganche: [unico], esperando: true };
+    }
+    return { ...bracket, finalista: unico, pendientesReenganche: [], esperando: false };
+  }
+
+  const rondaNormal = armarLlaves(poolNormal, numeroGlobal);
+  // Cada llave nueva hereda el lado de su primera pareja (que ya lo traía
+  // desde la Ronda 1), para que el póster de torneo se mantenga estable.
+  const llaves = [...llavesReenganche, ...rondaNormal.llaves].map((l) => ({
+    ...l,
+    lado: l.parejaA.lado || 'izquierda',
+  }));
+  const nueva = { id: uid(), numeroGlobal, llaves };
+  return { ...bracket, rondas: [...bracket.rondas, nueva], pendientesReenganche: [], esperando: false };
+}
+
+const LADO_INICIAL_VACIO = { rondas: [], pendientesReenganche: [], finalista: null, esperando: false };
 
 const ESTADO_INICIAL = {
-  fase: 'inscripcion', // 'inscripcion' | 'torneo'
-  parejas: [], // [{id, nombre, mesa, yaTuvoLibre}] durante inscripción
-  maxReenganches: 1, // hasta qué ronda (inclusive) se puede reenganchar
+  fase: 'version', // 'version' | 'inscripcion' | 'torneo'
+  version: null, // 'v1' | 'v2'
+  parejas: [], // [{id, nombre, mesa, yaTuvoLibre, reengancheUsado}] durante inscripción
+  maxReenganches: 1, // solo V1: hasta qué ronda (inclusive) se puede reenganchar
   rondaGlobal: 1,
-  rondaUno: null, // { id, numeroGlobal: 1, llaves } — bracket armado con las mesas
-  dividido: false, // true una vez que la Ronda 1 se dividió en Invictos / Reenganchados
-  lados: { izquierda: { ...LADO_INICIAL_VACIO }, derecha: { ...LADO_INICIAL_VACIO } }, // izquierda = invictos, derecha = reenganchados
-  eliminados: [], // lista ÚNICA y global: [{id, nombre, reengancheCount, origenLado}]
-  final: { fase: 'primera' }, // 'primera' | 'revancha'
+  rondaUno: null, // solo V1: { id, numeroGlobal: 1, llaves } — bracket armado con las mesas
+  dividido: false, // solo V1: true una vez que la Ronda 1 se dividió en Invictos / Reenganchados
+  lados: { izquierda: { ...LADO_INICIAL_VACIO }, derecha: { ...LADO_INICIAL_VACIO } }, // solo V1
+  bracket: { ...LADO_INICIAL_VACIO }, // solo V2: bracket único (su ronda 1 es la de mesas)
+  eliminados: [], // lista ÚNICA y global: [{id, nombre, origenLado, ...}]
+  final: { fase: 'primera' }, // solo V1: 'primera' | 'revancha'
+  finalUnica: { fase: 'primera', ofrecerRevancha: false, perdedorId: null, ganadorId: null }, // solo V2
   campeon: null,
 };
 
@@ -175,13 +286,31 @@ export default function App() {
     }
   });
 
-  const { fase, parejas, maxReenganches, rondaGlobal, rondaUno, dividido, lados, eliminados, final, campeon } = estado;
+  const {
+    fase,
+    version,
+    parejas,
+    maxReenganches,
+    rondaGlobal,
+    rondaUno,
+    dividido,
+    lados,
+    bracket,
+    eliminados,
+    final,
+    finalUnica,
+    campeon,
+  } = estado;
 
   useEffect(() => {
     localStorage.setItem('torneoTruco', JSON.stringify(estado));
   }, [estado]);
 
   const set = (patch) => setEstado((prev) => ({ ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) }));
+
+  // ---------- Selección de versión ----------
+
+  const elegirVersion = (v) => set({ version: v, fase: 'inscripcion' });
 
   // ---------- Inscripción ----------
 
@@ -214,7 +343,10 @@ export default function App() {
 
     setErrorNombre('');
     set((p) => ({
-      parejas: [...p.parejas, { id: uid(), nombre: limpio, mesa: mesaNum, yaTuvoLibre: false }],
+      parejas: [
+        ...p.parejas,
+        { id: uid(), nombre: limpio, mesa: mesaNum, yaTuvoLibre: false, reengancheUsado: false },
+      ],
     }));
     setNombre('');
     setMesa('');
@@ -230,6 +362,22 @@ export default function App() {
 
   const iniciarTorneo = () => {
     if (parejas.length < 2) return;
+    if (version === 'v2') {
+      set({
+        bracket: {
+          rondas: [asignarLadoRondaUno(armarRondaUnoDesdeMesas(parejas))],
+          pendientesReenganche: [],
+          finalista: null,
+        },
+        rondaGlobal: 1,
+        fase: 'torneo',
+        parejas: [],
+        eliminados: [],
+        finalUnica: { fase: 'primera', ofrecerRevancha: false, perdedorId: null, ganadorId: null },
+        campeon: null,
+      });
+      return;
+    }
     set({
       rondaUno: armarRondaUnoDesdeMesas(parejas),
       dividido: false,
@@ -244,7 +392,7 @@ export default function App() {
     });
   };
 
-  // ---------- Torneo: acciones ----------
+  // ---------- Torneo Versión 1: acciones ----------
 
   const marcarGanadorRondaUno = (llaveId, ganadorId) => {
     const llave = rondaUno.llaves.find((l) => l.id === llaveId);
@@ -262,7 +410,9 @@ export default function App() {
 
   // Divide la Ronda 1 ya resuelta en dos brackets: Invictos (izquierda) con
   // los ganadores, y Reenganchados (derecha) que arranca vacío a la espera
-  // de que el admin re-enganche a quien perdió.
+  // de que el admin re-enganche a quien perdió. El reenganche solo vale
+  // durante la ronda en la que se perdió: al generar la llave nueva, quien
+  // no se reenganchó a tiempo queda afuera para siempre.
   const dividirRondaUno = () => {
     const ganadores = rondaUno.llaves.map((l) =>
       l.bye ? l.parejaA : l.ganadorId === l.parejaA.id ? l.parejaA : l.parejaB
@@ -274,6 +424,7 @@ export default function App() {
         lados: { izquierda: iniciarLado(ganadores, 2), derecha },
         dividido: true,
         rondaGlobal: 2,
+        eliminados: [],
       };
     });
   };
@@ -301,9 +452,9 @@ export default function App() {
     }));
   };
 
-  // Re-engancha una pareja (de la mesa, de invictos o de reenganchados) hacia
-  // el bracket de Reenganchados. Solo tiene sentido mientras la ronda actual
-  // esté dentro del tope que fijó el administrador.
+  // Re-engancha una pareja hacia el bracket de Reenganchados (V1). Solo
+  // tiene sentido mientras la ronda actual esté dentro del tope que fijó el
+  // administrador.
   const seleccionarReenganche = (pareja) => {
     const nuevoCount = (pareja.reengancheCount || 0) + 1;
     const actualizada = { ...pareja, reengancheCount: nuevoCount, reengancheTipo: `Reenganche #${nuevoCount}` };
@@ -339,9 +490,11 @@ export default function App() {
 
   const vaciarEliminados = () => set({ eliminados: [] });
 
-  // Avanza AMBOS lados a la vez a la próxima ronda global. Invictos siempre
-  // sigue con sus ganadores; Reenganchados arranca (si tenía pendientes) o
-  // sigue con los suyos.
+  // Avanza AMBOS lados a la vez a la próxima ronda global (V1). Invictos
+  // siempre sigue con sus ganadores; Reenganchados arranca (si tenía
+  // pendientes) o sigue con los suyos. El reenganche solo vale durante la
+  // ronda en la que se perdió: al generar la llave nueva, cualquiera que
+  // siga en la lista sin reenganchar queda afuera para siempre.
   const avanzarRonda = () => {
     set((p) => {
       const nuevoNumero = p.rondaGlobal + 1;
@@ -354,13 +507,13 @@ export default function App() {
 
       const derecha = avanzarDerecha(p.lados.derecha, nuevoNumero, reengancheAbiertoDespues);
 
-      return { lados: { izquierda, derecha }, rondaGlobal: nuevoNumero };
+      return { lados: { izquierda, derecha }, rondaGlobal: nuevoNumero, eliminados: [] };
     });
   };
 
-  // Gran Final: si gana el invicto (izquierda), termina el torneo. Si gana el
-  // reenganchado (derecha), el invicto tiene derecho a una revancha; esa
-  // revancha define al campeón sin importar quién la gane.
+  // Gran Final (V1): si gana el invicto (izquierda), termina el torneo. Si
+  // gana el reenganchado (derecha), el invicto tiene derecho a una revancha;
+  // esa revancha define al campeón sin importar quién la gane.
   const marcarGanadorFinal = (ganadorId) => {
     if (campeon) return;
     set((p) => {
@@ -376,10 +529,191 @@ export default function App() {
 
   const declararCampeonSinFinal = () => set({ campeon: lados.izquierda.finalista });
 
+  // ---------- Torneo Versión 2: acciones ----------
+
+  // Marca ganador de una llave normal del bracket. La llave "final" (la
+  // única que queda cuando solo hay 2 parejas en pie) se maneja aparte, con
+  // marcarGanadorFinalUnica, porque ahí puede entrar en juego la revancha.
+  const marcarGanadorBracket = (llaveId, ganadorId) => {
+    const rondaActual = bracket.rondas[bracket.rondas.length - 1];
+    const llave = rondaActual.llaves.find((l) => l.id === llaveId);
+    if (!llave || llave.ganadorId) return;
+    const perdedor = llave.parejaA.id === ganadorId ? llave.parejaB : llave.parejaA;
+
+    set((p) => ({
+      bracket: {
+        ...p.bracket,
+        rondas: p.bracket.rondas.map((r, idx) =>
+          idx !== p.bracket.rondas.length - 1
+            ? r
+            : { ...r, llaves: r.llaves.map((l) => (l.id === llaveId ? { ...l, ganadorId } : l)) }
+        ),
+      },
+      eliminados: perdedor ? [...p.eliminados, { ...perdedor, origenLado: 'bracket' }] : p.eliminados,
+    }));
+  };
+
+  // Reenganche de Versión 2: cada pareja tiene una sola oportunidad para
+  // todo el torneo, pero solo vale durante la ronda en la que perdió: al
+  // generar la llave nueva (avanzarRondaV2), la lista de eliminados se
+  // vacía y esa oportunidad se pierde para siempre.
+  const seleccionarReengancheV2 = (pareja) => {
+    const actualizada = { ...pareja, reengancheUsado: true, reengancheTipo: 'Reenganche' };
+    set((p) => ({
+      eliminados: p.eliminados.filter((x) => x.id !== pareja.id),
+      bracket: { ...p.bracket, pendientesReenganche: [...p.bracket.pendientesReenganche, actualizada] },
+    }));
+  };
+
+  const cancelarReengancheV2 = (pareja) => {
+    const revertida = { ...pareja, reengancheUsado: false, reengancheTipo: null };
+    set((p) => ({
+      bracket: {
+        ...p.bracket,
+        pendientesReenganche: p.bracket.pendientesReenganche.filter((x) => x.id !== pareja.id),
+      },
+      eliminados: [...p.eliminados, revertida],
+    }));
+  };
+
+  const avanzarRondaV2 = () => {
+    set((p) => {
+      const nuevoNumero = p.rondaGlobal + 1;
+      const reengancheAbiertoV2 = p.eliminados.some((e) => !e.reengancheUsado);
+      const nuevoBracket = avanzarBracketUnico(p.bracket, nuevoNumero, reengancheAbiertoV2);
+      return {
+        bracket: nuevoBracket,
+        rondaGlobal: nuevoNumero,
+        campeon: nuevoBracket.finalista ?? p.campeon,
+        eliminados: [],
+      };
+    });
+  };
+
+  // Gran Final de Versión 2: se dispara cuando la ronda actual del bracket
+  // queda con una sola llave (2 parejas en pie). Si una de las dos nunca
+  // usó su reenganche y la otra sí, y pierde la que nunca se reenganchó,
+  // esa pareja puede usar su reenganche (el mismo de siempre, sin bonus)
+  // para forzar un partido decisivo. Si ambas llegan en igualdad de
+  // condiciones (las dos ya reenganchadas, o las dos limpias), es a
+  // partido único.
+  const marcarGanadorFinalUnica = (ganadorId) => {
+    if (campeon) return;
+    set((p) => {
+      const ronda = p.bracket.rondas[p.bracket.rondas.length - 1];
+      const llave = ronda.llaves[0];
+      if (!llave || llave.ganadorId) return {};
+
+      const ganador = llave.parejaA.id === ganadorId ? llave.parejaA : llave.parejaB;
+      const perdedor = llave.parejaA.id === ganadorId ? llave.parejaB : llave.parejaA;
+      const asimetrico = !!llave.parejaA.reengancheUsado !== !!llave.parejaB.reengancheUsado;
+      const perdedorPuedeRevancha = asimetrico && !perdedor.reengancheUsado;
+
+      const bracketMarcado = {
+        ...p.bracket,
+        rondas: p.bracket.rondas.map((r, idx) =>
+          idx !== p.bracket.rondas.length - 1 ? r : { ...r, llaves: [{ ...llave, ganadorId }] }
+        ),
+      };
+
+      if (perdedorPuedeRevancha) {
+        return {
+          bracket: bracketMarcado,
+          finalUnica: { fase: 'primera', ofrecerRevancha: true, perdedorId: perdedor.id, ganadorId: ganador.id },
+        };
+      }
+      return { bracket: bracketMarcado, campeon: ganador };
+    });
+  };
+
+  const confirmarRevanchaFinal = () => {
+    set((p) => {
+      const ronda = p.bracket.rondas[p.bracket.rondas.length - 1];
+      const llave = ronda.llaves[0];
+      const perdedorId = p.finalUnica.perdedorId;
+      const marcarRevancha = (pareja) =>
+        pareja.id === perdedorId ? { ...pareja, reengancheUsado: true, reengancheTipo: 'Revancha' } : pareja;
+
+      return {
+        bracket: {
+          ...p.bracket,
+          rondas: p.bracket.rondas.map((r, idx) =>
+            idx !== p.bracket.rondas.length - 1
+              ? r
+              : {
+                  ...r,
+                  llaves: [
+                    {
+                      id: uid(),
+                      parejaA: marcarRevancha(llave.parejaA),
+                      parejaB: marcarRevancha(llave.parejaB),
+                      ganadorId: null,
+                      bye: false,
+                    },
+                  ],
+                }
+          ),
+        },
+        finalUnica: { fase: 'revancha', ofrecerRevancha: false, perdedorId: null, ganadorId: null },
+      };
+    });
+  };
+
+  const declinarRevanchaFinal = () => {
+    set((p) => {
+      const ronda = p.bracket.rondas[p.bracket.rondas.length - 1];
+      const llave = ronda.llaves[0];
+      const campeonPareja = llave.parejaA.id === p.finalUnica.ganadorId ? llave.parejaA : llave.parejaB;
+      return {
+        campeon: campeonPareja,
+        finalUnica: { fase: 'primera', ofrecerRevancha: false, perdedorId: null, ganadorId: null },
+      };
+    });
+  };
+
   const reiniciarTorneo = () => {
     localStorage.removeItem('torneoTruco');
     setEstado(ESTADO_INICIAL);
   };
+
+  // ---------- Render: Selección de versión ----------
+
+  if (fase === 'version') {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white">
+        <div className="max-w-2xl mx-auto p-6 md:p-10">
+          <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase mb-2">Torneo de Truco</p>
+          <h1 className="text-4xl font-black mb-8 tracking-tight">Elegí la versión de llaves</h1>
+
+          <div className="grid gap-4">
+            <button
+              onClick={() => elegirVersion('v1')}
+              className="text-left border border-slate-800 hover:border-amber-400 bg-slate-900/50 rounded-lg p-6 transition"
+            >
+              <p className="text-amber-400 font-black uppercase tracking-wide mb-2">Versión 1</p>
+              <p className="text-slate-300 text-sm">
+                Invictos vs. Reenganchados: dos brackets independientes que se cruzan en la Gran Final. El
+                administrador fija hasta qué ronda se puede reenganchar. Si gana el reenganchado en la final, el
+                invicto tiene revancha.
+              </p>
+            </button>
+
+            <button
+              onClick={() => elegirVersion('v2')}
+              className="text-left border border-slate-800 hover:border-amber-400 bg-slate-900/50 rounded-lg p-6 transition"
+            >
+              <p className="text-amber-400 font-black uppercase tracking-wide mb-2">Versión 2</p>
+              <p className="text-slate-300 text-sm">
+                Bracket único: todas las parejas tienen una sola oportunidad de reenganche, usable en cualquier
+                momento del torneo. Se prioriza cruzar reenganchado con reenganchado; solo en instancias avanzadas se
+                cruza con una pareja limpia.
+              </p>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // ---------- Render: Inscripción ----------
 
@@ -387,7 +721,17 @@ export default function App() {
     return (
       <div className="min-h-screen bg-slate-950 text-white">
         <div className="max-w-2xl mx-auto p-6 md:p-10">
-          <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase mb-2">Torneo de Truco</p>
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase">
+              Torneo de Truco · {version === 'v2' ? 'Versión 2' : 'Versión 1'}
+            </p>
+            <button
+              onClick={() => set({ fase: 'version' })}
+              className="text-slate-500 hover:text-amber-400 text-xs uppercase font-bold"
+            >
+              ‹ Cambiar versión
+            </button>
+          </div>
           <h1 className="text-4xl font-black mb-8 tracking-tight">Inscripción de Parejas</h1>
 
           <form
@@ -429,9 +773,7 @@ export default function App() {
           {!errorNombre && <div className="mb-4" />}
 
           {mesasCompletas.length > 0 && (
-            <p className="text-slate-500 text-xs mb-4">
-              Mesas completas (2/2): {mesasCompletas.join(', ')}
-            </p>
+            <p className="text-slate-500 text-xs mb-4">Mesas completas (2/2): {mesasCompletas.join(', ')}</p>
           )}
 
           <div className="flex items-center justify-between mb-3">
@@ -461,21 +803,33 @@ export default function App() {
             ))}
           </ul>
 
-          <div className="mb-8 border border-slate-800 rounded-md p-4 bg-slate-900/40">
-            <label className="block text-slate-400 text-sm font-bold uppercase tracking-wider mb-2">
-              Reenganches máximos (hasta qué ronda, inclusive)
-            </label>
-            <input
-              type="number"
-              min="0"
-              value={maxReenganchesInput}
-              onChange={(e) => setMaxReenganchesInput(Math.max(0, parseInt(e.target.value, 10) || 0))}
-              className="w-32 bg-slate-900 border border-slate-700 focus:border-amber-400 outline-none rounded-md p-2 text-white"
-            />
-            <p className="text-slate-600 text-xs mt-2">
-              Ej: si ponés 3, se puede reenganchar hasta la ronda 3 inclusive. Desde la ronda 4 nadie puede reengancharse más.
-            </p>
-          </div>
+          {version === 'v1' && (
+            <div className="mb-8 border border-slate-800 rounded-md p-4 bg-slate-900/40">
+              <label className="block text-slate-400 text-sm font-bold uppercase tracking-wider mb-2">
+                Reenganches máximos (hasta qué ronda, inclusive)
+              </label>
+              <input
+                type="number"
+                min="0"
+                value={maxReenganchesInput}
+                onChange={(e) => setMaxReenganchesInput(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                className="w-32 bg-slate-900 border border-slate-700 focus:border-amber-400 outline-none rounded-md p-2 text-white"
+              />
+              <p className="text-slate-600 text-xs mt-2">
+                Ej: si ponés 3, se puede reenganchar hasta la ronda 3 inclusive. Desde la ronda 4 nadie puede
+                reengancharse más.
+              </p>
+            </div>
+          )}
+
+          {version === 'v2' && (
+            <div className="mb-8 border border-slate-800 rounded-md p-4 bg-slate-900/40">
+              <p className="text-slate-400 text-xs">
+                En Versión 2 cada pareja tiene una sola oportunidad de reenganche, usable en cualquier momento del
+                torneo. No hace falta configurar nada más.
+              </p>
+            </div>
+          )}
 
           <button
             disabled={parejas.length < 2}
@@ -492,6 +846,202 @@ export default function App() {
   }
 
   // ---------- Render: Torneo ----------
+
+  // Red de seguridad: si hay un torneo guardado de una versión vieja de la
+  // app (sin los datos que necesita la versión actual del código), evitamos
+  // romper la pantalla y ofrecemos reiniciar en vez de crashear.
+  if (version === 'v2' ? !bracket.rondas.length : !rondaUno) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-10">
+        <div className="text-center max-w-md">
+          <p className="text-slate-300 mb-4">
+            Hay un torneo guardado con datos incompletos (probablemente de una versión anterior de la app). Hay que
+            reiniciarlo para seguir.
+          </p>
+          <button
+            onClick={reiniciarTorneo}
+            className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black uppercase tracking-wide text-sm px-6 py-3 rounded-md"
+          >
+            Reiniciar Torneo
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (version === 'v2') {
+    const rondaActualBracket = bracket.rondas[bracket.rondas.length - 1];
+    // La ronda actual pasa a ser "la Gran Final" en cuanto queda con una
+    // sola llave (2 parejas en pie): esa se maneja aparte, con revancha.
+    const rondaFinalUnica =
+      rondaActualBracket && rondaActualBracket.llaves.length === 1 && !bracket.finalista ? rondaActualBracket : null;
+    const llaveFinal = rondaFinalUnica ? rondaFinalUnica.llaves[0] : null;
+
+    const bracketCompleto = rondaActualBracket ? rondaActualBracket.llaves.every((l) => l.ganadorId) : true;
+    const puedeAvanzarV2 = !campeon && !bracket.finalista && !rondaFinalUnica && bracketCompleto;
+
+    // Layout tipo "póster de torneo": cada pareja quedó adscripta a un lado
+    // desde la Ronda 1 (asignarLadoRondaUno) y lo conserva aunque se
+    // reenganche, así que cada ronda se parte en sus llaves de la mitad
+    // izquierda y las de la mitad derecha, y ambas mitades convergen en la
+    // Gran Final centrada. Sigue siendo UN solo bracket por dentro.
+    const rondasSinFinal = rondaFinalUnica ? bracket.rondas.slice(0, -1) : bracket.rondas;
+    const rondaJugableId = !bracket.finalista && !rondaFinalUnica && rondaActualBracket ? rondaActualBracket.id : null;
+    const rondasPorLado = rondasSinFinal.map((ronda) => {
+      const llavesConMesa = conProximaMesa(ronda.llaves, null);
+      return {
+        ronda,
+        izq: llavesConMesa.filter((l) => l.lado !== 'derecha'),
+        der: llavesConMesa.filter((l) => l.lado === 'derecha'),
+      };
+    });
+
+    const nombrePerdedorFinal =
+      finalUnica.ofrecerRevancha && llaveFinal
+        ? (llaveFinal.parejaA.id === finalUnica.perdedorId ? llaveFinal.parejaA : llaveFinal.parejaB).nombre
+        : null;
+
+    return (
+      <div className="min-h-screen bg-slate-950 text-white">
+        <div className="max-w-full p-6 md:p-10">
+          <div className="flex items-center justify-between mb-8">
+            <div>
+              <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase mb-1">
+                Torneo de Truco · Versión 2
+              </p>
+              <h1 className="text-3xl font-black tracking-tight">Llaves del Torneo</h1>
+            </div>
+            <button
+              onClick={reiniciarTorneo}
+              className="text-slate-500 hover:text-red-400 text-xs uppercase font-bold border border-slate-800 rounded-md px-3 py-2"
+            >
+              Reiniciar Torneo
+            </button>
+          </div>
+
+          {campeon && (
+            <div className="mb-10 bg-gradient-to-r from-amber-500/20 via-amber-400/10 to-transparent border border-amber-400/40 rounded-lg p-8 text-center">
+              <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase mb-2">🏆 Campeón del Torneo</p>
+              <p className="text-4xl font-black">{campeon.nombre}</p>
+            </div>
+          )}
+
+          <div className="flex justify-center items-stretch gap-6 md:gap-10 overflow-x-auto pb-6">
+            <div className="flex items-stretch gap-6 md:gap-10">
+              {rondasPorLado.map(
+                ({ ronda, izq }) =>
+                  izq.length > 0 && (
+                    <RoundColumn
+                      key={`${ronda.id}-izq`}
+                      nombre={nombreRonda(ronda)}
+                      llaves={izq}
+                      jugable={ronda.id === rondaJugableId}
+                      onElegir={marcarGanadorBracket}
+                    />
+                  )
+              )}
+            </div>
+
+            <div className="flex flex-col items-center justify-center px-4 md:px-10 min-w-[240px]">
+              <div className="text-5xl mb-3">🏆</div>
+              <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase mb-4">
+                {campeon ? 'Campeón' : 'Gran Final'}
+              </p>
+              {llaveFinal ? (
+                <div className="w-full max-w-[240px]">
+                  {finalUnica.ofrecerRevancha ? (
+                    <div className="border border-cyan-400/40 bg-cyan-400/10 rounded-md p-4 text-center">
+                      <p className="text-cyan-300 text-xs mb-3">
+                        {nombrePerdedorFinal} nunca se reenganchó y todavía tiene su oportunidad disponible: puede
+                        usarla para forzar un partido decisivo.
+                      </p>
+                      <div className="flex flex-col gap-2">
+                        <button
+                          onClick={confirmarRevanchaFinal}
+                          className="bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black uppercase tracking-wide text-xs px-4 py-2 rounded-md"
+                        >
+                          Usar reenganche (revancha)
+                        </button>
+                        <button
+                          onClick={declinarRevanchaFinal}
+                          className="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase tracking-wide text-xs px-4 py-2 rounded-md"
+                        >
+                          No reengancha, confirmar campeón
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {finalUnica.fase === 'revancha' && !campeon && (
+                        <p className="text-cyan-300 text-xs mb-3 text-center">¡Partido decisivo de la revancha!</p>
+                      )}
+                      <LlaveCard llave={llaveFinal} jugable={!campeon} onElegir={marcarGanadorFinalUnica} />
+                    </>
+                  )}
+                </div>
+              ) : (
+                <p className="text-slate-600 text-xs text-center max-w-[200px]">
+                  Cuando queden dos parejas en pie, la Gran Final se arma acá.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-stretch gap-6 md:gap-10 flex-row-reverse">
+              {rondasPorLado.map(
+                ({ ronda, der }) =>
+                  der.length > 0 && (
+                    <RoundColumn
+                      key={`${ronda.id}-der`}
+                      nombre={nombreRonda(ronda)}
+                      llaves={der}
+                      jugable={ronda.id === rondaJugableId}
+                      onElegir={marcarGanadorBracket}
+                    />
+                  )
+              )}
+            </div>
+          </div>
+
+          {!campeon && !rondaFinalUnica && (
+            <div className="mt-6 flex flex-col items-center gap-2">
+              {!puedeAvanzarV2 && (
+                <p className="text-slate-600 text-xs">Definí todos los partidos de la ronda actual.</p>
+              )}
+              {puedeAvanzarV2 && eliminados.length > 0 && (
+                <p className="text-slate-600 text-xs">
+                  Quedan {eliminados.length} pareja(s) sin reenganchar — al generar la ronda, pierden esa
+                  oportunidad.
+                </p>
+              )}
+              <button
+                disabled={!puedeAvanzarV2}
+                onClick={avanzarRondaV2}
+                className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black uppercase tracking-wide text-sm px-6 py-3 rounded-md
+                  disabled:bg-slate-800 disabled:text-slate-600 disabled:cursor-not-allowed"
+              >
+                Generar Próxima Ronda (Ronda {rondaGlobal + 1})
+              </button>
+            </div>
+          )}
+
+          <div className="mt-10 max-w-xl mx-auto">
+            <PanelLado titulo="Torneo" ladoState={bracket} onCancelarReenganche={cancelarReengancheV2} />
+          </div>
+
+          <EliminadosPanel
+            eliminados={eliminados}
+            puedeReenganchar={(p) => !campeon && !p.reengancheUsado}
+            onReenganchar={seleccionarReengancheV2}
+            origenLabel={(o) => ({ mesa: 'Mesa', bracket: 'Torneo' }[o] || o)}
+            onVaciar={vaciarEliminados}
+            notaCierre="El reenganche solo vale durante la ronda en la que perdiste: al generar la próxima ronda, se pierde."
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // ---------- Render: Torneo Versión 1 ----------
 
   const finalistaIzq = lados.izquierda.finalista;
   const finalistaDer = lados.derecha.finalista;
@@ -516,14 +1066,14 @@ export default function App() {
     lados.derecha.pendientesReenganche.length === 0 &&
     !reengancheAbierto;
 
-  const origenLabel = { mesa: 'Mesa', izquierda: 'Invictos', derecha: 'Reenganchados' };
-
   return (
     <div className="min-h-screen bg-slate-950 text-white">
       <div className="max-w-full p-6 md:p-10">
         <div className="flex items-center justify-between mb-8">
           <div>
-            <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase mb-1">Torneo de Truco</p>
+            <p className="text-amber-400 text-xs font-bold tracking-[0.3em] uppercase mb-1">
+              Torneo de Truco · Versión 1
+            </p>
             <h1 className="text-3xl font-black tracking-tight">Llaves del Torneo</h1>
           </div>
           <button
@@ -560,9 +1110,10 @@ export default function App() {
         <div className="flex justify-center items-stretch gap-6 md:gap-10 overflow-x-auto pb-6">
           <RoundColumn
             nombre="Ronda 1 (Mesas)"
-            llaves={rondaUno.llaves}
+            llaves={conProximaMesa(rondaUno.llaves, 'impar')}
             jugable={!dividido}
             onElegir={marcarGanadorRondaUno}
+            mensajeFinal="Pasa a la Gran Final"
           />
 
           <div className="flex items-stretch gap-6 md:gap-10">
@@ -570,9 +1121,10 @@ export default function App() {
               <RoundColumn
                 key={ronda.id}
                 nombre={nombreRonda(ronda)}
-                llaves={ronda.llaves}
+                llaves={conProximaMesa(ronda.llaves, 'impar')}
                 jugable={!finalistaIzq && idx === lados.izquierda.rondas.length - 1}
                 onElegir={(llaveId, ganadorId) => marcarGanador('izquierda', llaveId, ganadorId)}
+                mensajeFinal="Pasa a la Gran Final"
               />
             ))}
           </div>
@@ -594,7 +1146,7 @@ export default function App() {
                     id: `final-${final.fase}`,
                     parejaA: finalistaIzq,
                     parejaB: finalistaDer,
-                    ganadorId: campeon?.id ?? (final.fase === 'primera' ? null : null),
+                    ganadorId: campeon?.id ?? null,
                     bye: false,
                   }}
                   jugable={!campeon}
@@ -613,9 +1165,10 @@ export default function App() {
               <RoundColumn
                 key={ronda.id}
                 nombre={nombreRonda(ronda)}
-                llaves={ronda.llaves}
+                llaves={conProximaMesa(ronda.llaves, 'par')}
                 jugable={!finalistaDer && idx === lados.derecha.rondas.length - 1}
                 onElegir={(llaveId, ganadorId) => marcarGanador('derecha', llaveId, ganadorId)}
+                mensajeFinal="Pasa a la Gran Final"
               />
             ))}
           </div>
@@ -625,6 +1178,11 @@ export default function App() {
         {!dividido && (
           <div className="mt-6 flex flex-col items-center gap-2">
             {!rondaUnoCompleta && <p className="text-slate-600 text-xs">Definí todos los partidos de la Ronda 1.</p>}
+            {rondaUnoCompleta && eliminados.length > 0 && (
+              <p className="text-slate-600 text-xs">
+                Quedan {eliminados.length} pareja(s) sin reenganchar — al dividir, pierden esa oportunidad.
+              </p>
+            )}
             <button
               disabled={!rondaUnoCompleta}
               onClick={dividirRondaUno}
@@ -639,6 +1197,11 @@ export default function App() {
         {dividido && !hayFinal && !campeon && (
           <div className="mt-6 flex flex-col items-center gap-2">
             {!puedeAvanzar && <p className="text-slate-600 text-xs">Definí todos los partidos de la ronda actual.</p>}
+            {puedeAvanzar && eliminados.length > 0 && (
+              <p className="text-slate-600 text-xs">
+                Quedan {eliminados.length} pareja(s) sin reenganchar — al generar la ronda, pierden esa oportunidad.
+              </p>
+            )}
             <button
               disabled={!puedeAvanzar}
               onClick={avanzarRonda}
@@ -658,61 +1221,23 @@ export default function App() {
           </div>
         )}
 
-        {/* Eliminados: lista ÚNICA, se re-enganchan hacia el bracket de Reenganchados */}
-        <div className="mt-6 border-t border-slate-800 pt-6">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="font-bold text-red-400 uppercase text-sm tracking-wider">
-              Parejas Eliminadas ({eliminados.length})
-            </h2>
-            {eliminados.length > 0 && (
-              <button
-                onClick={vaciarEliminados}
-                className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-md uppercase font-bold"
-              >
-                Vaciar lista
-              </button>
-            )}
-          </div>
-          {!reengancheAbierto && (
-            <p className="text-slate-600 text-xs mb-3">
-              Ventana de reenganches cerrada (tope: ronda {maxReenganches}).
-            </p>
-          )}
-          <ul className="flex flex-wrap gap-2">
-            {eliminados.length === 0 && <li className="text-slate-600 text-sm">No hay parejas eliminadas.</li>}
-            {eliminados.map((p) => (
-              <li
-                key={p.id}
-                className="bg-slate-900 border border-slate-800 text-slate-300 text-sm px-3 py-1.5 rounded-full flex items-center gap-2"
-              >
-                {p.nombre}
-                <span className="text-[9px] text-slate-600 uppercase">({origenLabel[p.origenLado]})</span>
-                {p.reengancheCount > 0 && (
-                  <span className="text-[9px] text-slate-500 font-bold">(x{p.reengancheCount})</span>
-                )}
-                {!campeon && reengancheAbierto ? (
-                  <button
-                    onClick={() => seleccionarReenganche(p)}
-                    className="text-[9px] bg-amber-400 text-slate-950 font-bold uppercase px-2 py-0.5 rounded-full hover:bg-amber-300"
-                  >
-                    Reenganchar
-                  </button>
-                ) : (
-                  <span className="text-[9px] text-slate-600 uppercase font-bold">Eliminado</span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
+        <EliminadosPanel
+          eliminados={eliminados}
+          puedeReenganchar={() => !campeon && reengancheAbierto}
+          onReenganchar={seleccionarReenganche}
+          origenLabel={(o) => ({ mesa: 'Mesa', izquierda: 'Invictos', derecha: 'Reenganchados' }[o] || o)}
+          onVaciar={vaciarEliminados}
+          notaCierre={!reengancheAbierto ? `Ventana de reenganches cerrada (tope: ronda ${maxReenganches}).` : null}
+        />
       </div>
     </div>
   );
 }
 
-// ---------- Panel de estado de un lado (invictos / reenganchados) ----------
+// ---------- Panel de estado de un lado (invictos / reenganchados / bracket único) ----------
 
 function PanelLado({ titulo, ladoState, onCancelarReenganche }) {
-  const { rondas, pendientesReenganche, finalista } = ladoState;
+  const { rondas, pendientesReenganche, finalista, esperando } = ladoState;
   const rondaActual = rondas[rondas.length - 1];
   const completa = rondaActual ? rondaActual.llaves.every((l) => l.ganadorId) : true;
 
@@ -724,11 +1249,15 @@ function PanelLado({ titulo, ladoState, onCancelarReenganche }) {
         <p className="text-cyan-300 text-sm">
           Finalista definido: <span className="font-bold">{finalista.nombre}</span>
         </p>
-      ) : pendientesReenganche.length === 1 && (rondas.length === 0 || completa) ? (
+      ) : esperando ? (
         <p className="text-slate-500 text-xs mb-2">Esperando que se sume otra pareja reenganchada para cruzar.</p>
       ) : (
         <p className="text-slate-500 text-xs mb-2">
-          {rondas.length === 0 ? 'Todavía no arrancó este lado.' : completa ? 'Ronda completa.' : 'Hay partidos sin definir.'}
+          {rondas.length === 0
+            ? 'Todavía no arrancó este lado.'
+            : completa
+              ? 'Ronda completa.'
+              : 'Hay partidos sin definir.'}
         </p>
       )}
 
@@ -754,9 +1283,57 @@ function PanelLado({ titulo, ladoState, onCancelarReenganche }) {
   );
 }
 
+// ---------- Panel de eliminados (compartido entre versiones) ----------
+
+function EliminadosPanel({ eliminados, puedeReenganchar, onReenganchar, origenLabel, onVaciar, notaCierre }) {
+  return (
+    <div className="mt-6 border-t border-slate-800 pt-6">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="font-bold text-red-400 uppercase text-sm tracking-wider">
+          Parejas Eliminadas ({eliminados.length})
+        </h2>
+        {eliminados.length > 0 && (
+          <button
+            onClick={onVaciar}
+            className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-md uppercase font-bold"
+          >
+            Vaciar lista
+          </button>
+        )}
+      </div>
+      {notaCierre && <p className="text-slate-600 text-xs mb-3">{notaCierre}</p>}
+      <ul className="flex flex-wrap gap-2">
+        {eliminados.length === 0 && <li className="text-slate-600 text-sm">No hay parejas eliminadas.</li>}
+        {eliminados.map((p) => (
+          <li
+            key={p.id}
+            className="bg-slate-900 border border-slate-800 text-slate-300 text-sm px-3 py-1.5 rounded-full flex items-center gap-2"
+          >
+            {p.nombre}
+            <span className="text-[9px] text-slate-600 uppercase">({origenLabel(p.origenLado)})</span>
+            {p.reengancheCount > 0 && (
+              <span className="text-[9px] text-slate-500 font-bold">(x{p.reengancheCount})</span>
+            )}
+            {puedeReenganchar(p) ? (
+              <button
+                onClick={() => onReenganchar(p)}
+                className="text-[9px] bg-amber-400 text-slate-950 font-bold uppercase px-2 py-0.5 rounded-full hover:bg-amber-300"
+              >
+                Reenganchar
+              </button>
+            ) : (
+              <span className="text-[9px] text-slate-600 uppercase font-bold">Eliminado</span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // ---------- Columna de una ronda ----------
 
-function RoundColumn({ nombre, llaves, jugable, onElegir }) {
+function RoundColumn({ nombre, llaves, jugable, onElegir, mensajeFinal }) {
   if (!llaves || llaves.length === 0) return null;
   return (
     <div className="min-w-[220px] flex flex-col">
@@ -770,6 +1347,8 @@ function RoundColumn({ nombre, llaves, jugable, onElegir }) {
             llave={llave}
             jugable={jugable}
             onElegir={(ganadorId) => onElegir(llave.id, ganadorId)}
+            proximaMesa={llave._proximaMesa ?? null}
+            mensajeFinal={llaves.length === 1 ? mensajeFinal : null}
           />
         ))}
       </div>
@@ -779,10 +1358,17 @@ function RoundColumn({ nombre, llaves, jugable, onElegir }) {
 
 // ---------- Tarjeta de una llave ----------
 
-function LlaveCard({ llave, jugable, onElegir }) {
+function LlaveCard({ llave, jugable, onElegir, proximaMesa, mensajeFinal }) {
   const { parejaA, parejaB, ganadorId, bye, mesa, mesaA, mesaB } = llave;
   const mesaLabel = mesa ? `Mesa ${mesa}` : null;
   const carteCruce = mesaA && mesaB ? `Se juntaron las parejas de la mesa ${mesaA} y la mesa ${mesaB}` : null;
+  const siguienteMsg = !ganadorId
+    ? null
+    : mensajeFinal
+      ? mensajeFinal
+      : proximaMesa != null
+        ? `Pasa a la Mesa ${proximaMesa}`
+        : null;
 
   if (bye) {
     return (
@@ -795,6 +1381,7 @@ function LlaveCard({ llave, jugable, onElegir }) {
             <p className="text-[10px] uppercase font-bold text-cyan-400 tracking-wider">{parejaA.reengancheTipo}</p>
           )}
         </div>
+        {siguienteMsg && <p className="text-[10px] uppercase font-bold text-amber-300 tracking-wider mt-1">{siguienteMsg}</p>}
       </div>
     );
   }
@@ -820,6 +1407,11 @@ function LlaveCard({ llave, jugable, onElegir }) {
       {carteCruce && (
         <p className="text-sm font-bold text-cyan-300 bg-cyan-400/10 border-t border-cyan-400/30 px-3 py-2 text-center">
           {carteCruce}
+        </p>
+      )}
+      {siguienteMsg && (
+        <p className="text-xs font-bold text-amber-300 bg-amber-400/10 border-t border-amber-400/30 px-3 py-2 text-center">
+          {siguienteMsg}
         </p>
       )}
     </div>
